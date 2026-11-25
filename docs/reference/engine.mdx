@@ -410,6 +410,7 @@ engine.
 | `screen` and `Locator` actions | `perform`, each only for a kind listed in `actions` |
 | `screen.swipe()` | `perform` with `swipe` on the observation root |
 | `modifiers` on a tap (`row.click({ modifiers: ['Shift'] })`) | `tapModifiers: true`; the keys are held for the click |
+| `click()` | `perform` with `tap`, or `performAt` with the `tap` pointer kind for a position, both with `click: true`. `click({ count })` with a count of 2 or more sends `doubleTap` or `multiTap` with no `click` flag. `click: true` is sent from `e2e` 0.27.0: earlier releases send a plain `tap` |
 | `screen.tapAt`, `tap({ position })` | `performAt` with the `tap` pointer kind |
 | `screen.doubleTapAt` | `performAt` with the `doubleTap` pointer kind |
 | `screen.swipe({ from, to })` | `performAt` with the `swipeTo` pointer kind |
@@ -941,7 +942,7 @@ honors in `actions` and `pointerActions`.
 
 | Kind | Fields | `actions` | `pointerActions` |
 | --- | --- | --- | --- |
-| `tap` | `modifiers?` on a node | yes | yes |
+| `tap` | `modifiers?` on a node. `click?` marks a tap from `click()`. An engine that emulates a touchscreen sends a mouse click for it, and any other engine treats it as a tap. `click` is available from `e2e` 0.27.0. | yes | yes |
 | `doubleTap` | `modifiers?` on a node | yes | yes |
 | `multiTap` | `count` (3 or more), `modifiers?`; `tap({ count })` | yes | - |
 | `secondaryTap` | `modifiers?` on a node | yes | yes |
@@ -983,7 +984,12 @@ async perform(ref, action, context) {
 ```ts
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap' | 'secondaryTap';
+      readonly kind: 'tap';
+      readonly modifiers?: readonly KeyModifier[];
+      readonly click?: true;
+    }
+  | {
+      readonly kind: 'doubleTap' | 'secondaryTap';
       readonly modifiers?: readonly KeyModifier[];
     }
   | {
@@ -1089,7 +1095,8 @@ Pointer actions use viewport coordinates when no semantic node is available.
 
 ```ts
 export type PointerAction =
-  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
+  | { readonly kind: 'tap'; readonly click?: true }
+  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | {

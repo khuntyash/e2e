@@ -1001,6 +1001,15 @@ void screen.scrollTo({ x: 0, y: 500 });
 void screen.scrollTo('bottomRight');
 declare const scrollToAction: Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'scrollTo' }>;
 void (scrollToAction.edge satisfies import('../../src/index.ts').ScrollEdge);
+declare const tapAction: Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'tap' }>;
+void (tapAction.click satisfies true | undefined);
+// @ts-expect-error the click flag is set or left out, never false.
+({ kind: 'tap', click: false }) satisfies import('../../src/engine/index.ts').LocatorAction;
+// @ts-expect-error only a tap carries the click flag; a double tap has no mouse-or-touch choice.
+({ kind: 'doubleTap', click: true }) satisfies import('../../src/engine/index.ts').LocatorAction;
+({ kind: 'tap', click: true }) satisfies import('../../src/engine/index.ts').PointerAction;
+// @ts-expect-error only a tap carries the click flag; a hover never touches.
+({ kind: 'hover', click: true }) satisfies import('../../src/engine/index.ts').PointerAction;
 // @ts-expect-error a point has both coordinates.
 void screen.tapAt({ x: 1 });
 // @ts-expect-error a path swipe names both ends.

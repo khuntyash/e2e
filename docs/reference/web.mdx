@@ -57,6 +57,7 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | [`basicAuth`](#basicauth) | `WebBasicAuth` | - |
 | [`credentialOrigins`](#credentialorigins) | `string[]` | - |
 | [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
+| [`hasTouch`](#hastouch) | `boolean` | `false` |
 | [`userAgent`](#useragent) | `string` | the browser's own |
 | [`locale`](#locale) | `string` | the browser's own |
 | [`timezoneId`](#timezoneid) | `string` | the machine's |
@@ -75,7 +76,7 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | --- | --- |
 | `INVALID_CONFIG` | An option `web()` does not take (`url` or any other app key included), or an unknown key inside `connect` or `basicAuth`. The message names the nearest known key for a likely typo (`viewprt` is `viewport`), or lists every key. |
 | `INVALID_CONFIG` | A browser provider, `connect`, `headers`, or `basicAuth` on a target whose [`app.url` is a file](/reference/config#a-file-as-the-app). |
-| `INVALID_CONFIG` | `headers`, `basicAuth`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
+| `INVALID_CONFIG` | `headers`, `basicAuth`, `hasTouch: true`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
 
 #### `browser`
 
@@ -275,9 +276,9 @@ To reuse one sign-in across files, keep isolated contexts (no
 [sign in once in a setup test](/authentication#reuse-authenticated-sessions).
 
 <Note>
-A persistent context does not support `headers`, `basicAuth`, `userAgent`,
-`locale`, `timezoneId`, `deviceScaleFactor` (see [Options](#options)),
-`app.clearState`,
+A persistent context does not support `headers`, `basicAuth`,
+`hasTouch: true`, `userAgent`, `locale`, `timezoneId`, `deviceScaleFactor`
+(see [Options](#options)), `app.clearState`,
 [`context.create()`](/reference/context#create), or
 session state capture and restore. `app.clearState` and `context.create()`
 fail with `UNSUPPORTED_CAPABILITY`. `app.restart` remains available.
@@ -377,6 +378,43 @@ The attribute that carries an element's test id: what the `testId` query
 ```ts
 web({ testIdAttribute: 'data-test' }); // default: 'data-testid'
 ```
+
+#### `hasTouch`
+
+Available from `@e2e-dev/web` 0.18.0 with `e2e` 0.27.0.
+
+Touchscreen emulation in every attempt's context, for an app with touch
+handlers. The context is created with Playwright's `hasTouch` option.
+
+```ts
+web({ hasTouch: true }); // default: false
+```
+
+- A single `tap()` on a node, or a tap at a point (`screen.tapAt`,
+  `tap({ position })`), sends `touchstart` and `touchend`. The browser then
+  fires `click`, unless the page cancels the touch event.
+- Taps from `agent.act` and from the `e2e mcp` `tap` and `tap_at` tools are
+  touch taps on a `hasTouch` target.
+- Unlike a mouse click on a node, a touch tap doesn't wait for a navigation
+  it starts. To wait for the next page, use
+  [`toHaveURL`](/reference/expect#tohaveurl).
+- A touch tap leaves the mouse pointer at its last position (top-left until
+  a hover or mouse action moves it). `screen.swipe({ direction })` and
+  `browser.mouse` act there. To scroll the tapped element, swipe its locator.
+- `click()` stays a mouse click, as in Playwright. On a node, it waits for a
+  navigation it starts.
+- Every other action still uses the mouse: `tap({ count })` above 1,
+  `doubleTap`, `longPress`, `secondaryTap`, `check`, `uncheck`, `hover`,
+  `dragTo`, and `screen.swipe`.
+
+In Firefox, `navigator.maxTouchPoints` can still read `0` with
+`hasTouch: true`, while it reads `1` in Chromium. Firefox still sends touch
+events, but an app that only registers touch handlers when that value is
+above `0` skips them there.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_CONFIG` | A value that is not a boolean. |
 
 #### `userAgent`
 
@@ -1891,6 +1929,7 @@ export interface WebOptions {
   readonly basicAuth?: WebBasicAuth;
   readonly credentialOrigins?: readonly string[];
   readonly testIdAttribute?: string;
+  readonly hasTouch?: boolean;
   readonly userAgent?: string;
   readonly locale?: string;
   readonly timezoneId?: string;

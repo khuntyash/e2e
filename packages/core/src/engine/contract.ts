@@ -357,7 +357,22 @@ export interface ObservationPixels {
  */
 export type LocatorAction =
   | {
-      readonly kind: 'tap' | 'doubleTap' | 'secondaryTap';
+      readonly kind: 'tap';
+      /**
+       * Keys held for the click, as a Shift-click extends a selection. Only
+       * an engine that declares `tapModifiers` receives it; the harness
+       * refuses it for any other before dispatch.
+       */
+      readonly modifiers?: readonly KeyModifier[];
+      /**
+       * Set when the test called `click()` rather than `tap()`. An engine
+       * that emulates a touchscreen sends a mouse click for it instead of a
+       * touch. Any other engine reads it as a tap.
+       */
+      readonly click?: true;
+    }
+  | {
+      readonly kind: 'doubleTap' | 'secondaryTap';
       /**
        * Keys held for the click, as a Shift-click extends a selection. Only
        * an engine that declares `tapModifiers` receives it; the harness
@@ -461,7 +476,16 @@ export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'set
  * before it drags.
  */
 export type PointerAction =
-  | { readonly kind: 'tap' | 'doubleTap' | 'secondaryTap' | 'hover' }
+  | {
+      readonly kind: 'tap';
+      /**
+       * Set when the test called `click()` rather than `tap()`. An engine
+       * that emulates a touchscreen sends a mouse click for it instead of a
+       * touch. Any other engine reads it as a tap.
+       */
+      readonly click?: true;
+    }
+  | { readonly kind: 'doubleTap' | 'secondaryTap' | 'hover' }
   | { readonly kind: 'longPress'; readonly durationMs?: number }
   | { readonly kind: 'dragTo'; readonly target: ViewportPoint }
   | {

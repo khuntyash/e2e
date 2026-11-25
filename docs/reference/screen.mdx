@@ -870,7 +870,9 @@ await row.click({ modifiers: ['Shift'] });
 await screen.getByText('Shipping address').tap({ count: 3 });
 ```
 
-`click` is an alias of `tap`. The options are [`TapOptions`](#types):
+`click` is an alias of `tap`. From `e2e` 0.27.0, `click` stays a
+mouse click when an engine emulates a touchscreen. The options are
+[`TapOptions`](#types):
 
 - `count`: how many taps in a row, a positive safe integer, default 1. In a
   browser the clicks arrive as one multi-click, so a triple click selects a
