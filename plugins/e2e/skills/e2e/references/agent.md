@@ -263,10 +263,10 @@ takes over from the current screen when the app no longer matches.
   `REPLAY_STALE`, and a step with no recording (or a `gap` or `truncated`
   one) fails with `REPLAY_MISSING`. Record a missing step with a `read-write`
   run without the flag and with `cache.strict` off, then commit. A step whose
-  recording has a `gap` or is `truncated` usually needs to be rewritten. One
-  exception is a read-only project tool (`mutates: false`): replay runs it
-  again and stops with `REPLAY_MISSING` if it throws, returns different data,
-  or returns output that can't be cached. If it threw because its service was
+  recording has a `gap` or is `truncated` usually needs to be rewritten.
+  `REPLAY_MISSING` at a recorded read-only project tool (`mutates: false`)
+  is different: replay ran the tool again, and it threw, returned different
+  data, or returned output that can't be cached. If it threw because its service was
   briefly down, rerunning once the service is back can pass with the existing
   recording. If the tool's output changed for good, run once in `read-write`
   mode without `--strict-cache` and commit the updated entry. `--strict-cache`
