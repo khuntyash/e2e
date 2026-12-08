@@ -9,8 +9,9 @@
  * config file share one start, and `openHost` starts them for its host. An
  * agent tool built from the services by a factory calls them the same ways,
  * a factory that fails stops the services before any app command starts, and
- * a cached replay runs every read-only tool again and hands the step to the
- * model when one returns anything new, keeping the entry as it was.
+ * a cached replay runs each recorded read-only tool call again and hands the
+ * step to the model when one returns anything new, and a run that then
+ * passes stores its own recording.
  */
 
 import { spawn } from 'node:child_process';
@@ -2088,7 +2089,7 @@ test('signs in with the emailed code', async ({ app, agent, screen }) => {
     expect(actStep(recorded)?.cache).toMatchObject({ mode: 'missed' });
 
     const cached = () => contentsUnder(path.join(project.dir, '.e2e', 'cache'));
-    const first = cached();
+    let previous = cached();
 
     for (const next of ['773311', '550142']) {
       code = next;
@@ -2096,7 +2097,12 @@ test('signs in with the emailed code', async ({ app, agent, screen }) => {
 
       expect(resultByTitle(replayed, 'signs in with the emailed code').status).toBe('passed');
       expect(actStep(replayed)?.cache).toMatchObject({ mode: 'agent-concluded', reason: 'gap', replayedActions: 2, totalActions: 4 });
-      expect(cached()).not.toEqual(first);
+
+      const stored = cached();
+
+      expect(stored).not.toEqual(previous);
+      expect(JSON.stringify(stored)).toContain(next);
+      previous = stored;
     }
     expect(submitted).toEqual(['481920', '773311', '550142']);
   });
