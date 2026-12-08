@@ -49,9 +49,9 @@ describe('agent.act tools', () => {
   });
 
   // Structured results, read as the model reads them: a value spelled by toJSON, and an id that is a key.
-  // A result no cache can store and a throw make the call a gap; a stored result is checked again, and has changed.
+  // A throw makes the call a gap; a stored result is checked again, and has changed.
   it.each([
-    ['a value', '({ issued: { toJSON: () => ticket } })', { mode: 'missed', detail: 'at action 1 of 1, tool next_ticket' }],
+    ['a value', '({ issued: { toJSON: () => ticket } })', { mode: 'agent-concluded', detail: 'at action 1 of 2, tool next_ticket: tool output changed' }],
     ['a key', "({ [ticket]: 'open' })", { mode: 'agent-concluded', detail: 'at action 1 of 2, tool next_ticket: tool output changed' }],
     ['an error', "{ throw new Error('quota reached after ' + ticket); }", { mode: 'missed', detail: 'at action 1 of 1, tool next_ticket' }],
   ])('never replays %s a tool returned: the next run types its own', async (_shape, result, expected) => {

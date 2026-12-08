@@ -227,7 +227,8 @@ function screen(output: ScreenOutput): ToolResult {
 /**
  * What an extra tool returned as an MCP result: text as it is, anything else
  * as JSON, read through the step's redactor, which reaches a number that is
- * a secret's value: `createProjectTools` leaves numbers to the request.
+ * a secret's value: `createProjectTools` leaves the numbers of a tool with
+ * its own `toModelOutput` to the request.
  */
 function plain(ctx: StepExecutorContext, output: unknown): ToolResult {
   return { text: typeof output === 'string' ? output : redactStepText(ctx, JSON.stringify(output) ?? '') };

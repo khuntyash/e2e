@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentError } from '@e2e-dev/core/lib/agent/error';
-import { replayTrace, verifyEndState, type ReplayHost, type ReplayToolResult } from '@e2e-dev/core/lib/agent/replay';
+import { replayTrace, verifyEndState, type ReplayHost } from '@e2e-dev/core/lib/agent/replay';
 import { deltaMismatch } from '@e2e-dev/core/lib/cache/anchors';
 import type { RecordedAction, TraceTargetDescriptor } from '@e2e-dev/core/lib/cache/trace';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
@@ -198,43 +198,14 @@ describe('replayTrace', () => {
       input: {},
       outputDigest: canonicalDigest(recorded),
     });
-    const returning = (result: ReplayToolResult): ReplayHost => ({ ...makeHost({}), callTool: async () => result });
 
-    it('goes on past a tool call that returns what it recorded, which the hand-off lists', async () => {
-      const outcome = await replayTrace(returning({ status: 'ok', output: { ready: true } }), trace([tapUpgrade, recordedCall('check_ready', { ready: true }), { name: 'tool', summary: 'tool seed_cart' }]));
-      expect(outcome).toMatchObject({ completed: false, executed: 2, stopReason: 'gap', stoppedAt: { index: 3 } });
-      expect(outcome.summaries).toEqual(['tap button "Upgrade"', 'tool check_ready']);
-    });
-
-    it('hands off at a call whose output changed in any field, before acting on stale data', async () => {
-      const outcome = await replayTrace(
-        returning({ status: 'ok', output: { code: '918273', subject: 'Your code' } }),
-        trace([tapUpgrade, recordedCall('read_inbox', { code: '482910', subject: 'Your code' }), typeEmail]),
-      );
-      expect(outcome).toMatchObject({ completed: false, executed: 2, stopReason: 'gap', stoppedAt: { index: 2, why: 'tool output changed' } });
-    });
-
-    it.each<[string, ReplayToolResult, string]>([
-      ['a tool that no longer runs as recorded', { status: 'failed', why: 'tool "read_inbox" is unavailable or changed' }, 'action-failed'],
-      ['a tool whose output cannot be stored', { status: 'gap', why: 'tool output cannot be cached' }, 'gap'],
-    ])('stops at %s with %s', async (_label, result, stopReason) => {
-      const outcome = await replayTrace(returning(result), trace([tapUpgrade, recordedCall('read_inbox', { ok: true }), tapUpgrade]));
-      expect(outcome).toMatchObject({ completed: false, executed: 1, stopReason, stoppedAt: { index: 2 } });
-    });
-
-    it('hands off at a tool that throws as a gap, keeping no part of what it threw', async () => {
-      const host: ReplayHost = { ...makeHost({}), callTool: async () => { throw new Error('token half-one\nhalf-two'); } };
-      const outcome = await replayTrace(host, trace([tapUpgrade, recordedCall('read_inbox', { ok: true })]));
-      expect(outcome).toMatchObject({ completed: false, executed: 1, stopReason: 'gap', stoppedAt: { why: 'tool threw' } });
-    });
-
-    it('looks at the screen again after a tool, before the action that follows it', async () => {
+    it('finds the next action\'s target on the screen as it is after a tool ran', async () => {
       const host: ReplayHost = { ...makeHost({ nodes: [] }), callTool: async () => ({ status: 'ok', output: { ok: true } }) };
       const outcome = await replayTrace(host, trace([recordedCall('read_inbox', { ok: true }), tapUpgrade]), { initial: screen([upgrade]) });
       expect(outcome).toMatchObject({ completed: false, executed: 1, stopReason: 'target-not-found' });
     });
 
-    it('fails the replay as action-failed when the look before a tool fails or loses semantic evidence', async () => {
+    it('hands the step back without running a tool when the screen before it cannot be read', async () => {
       const failing: ReplayHost = {
         ...makeHost({}),
         settle: async () => { throw new Error('no surface'); },
@@ -256,7 +227,7 @@ describe('replayTrace', () => {
       expect(calls).toEqual([]);
     });
 
-    it('runs a tool once the screen the action before it left has settled', async () => {
+    it('runs a tool only once the screen the action before it changed has settled', async () => {
       const base = makeHost({});
       let looksAtTap = 0;
       // The mail the tap sends lands only once the screen is looked at again.

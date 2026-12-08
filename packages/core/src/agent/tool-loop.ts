@@ -341,11 +341,7 @@ class LoopRun {
           ...params,
           // The tools go out with every request, like the instructions, and their descriptions are read through the same redactor.
           ...(params.tools === undefined ? {} : { tools: maskToolDescriptions(params.tools, (text) => redactStepText(context, text)) }),
-          // The opening message is sent again with every request: read again, a value the step learned is a secret since is redacted there too.
-          prompt: params.prompt.map(message => message.role === 'assistant' ? redactAssistantText(message, executorRedactors.get(context)) : message.role === 'user' ? {
-            ...message,
-            content: message.content.map(part => (part.type === 'text' ? { ...part, text: redactStepText(context, part.text) } : part)),
-          } : message.role !== 'tool' ? message : {
+          prompt: params.prompt.map(message => message.role === 'assistant' ? redactAssistantText(message, executorRedactors.get(context)) : message.role !== 'tool' ? message : {
             ...message,
             content: message.content.map(part => {
               if (part.type !== 'tool-result') return part;

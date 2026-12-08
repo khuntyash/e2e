@@ -235,13 +235,13 @@ describe('semantic fallback handoff', () => {
     'failed-capture': {
       recorded: [scrollDown, tapSave],
       failure: 'throw',
-      prefix: ['scroll down'],
+      prefix: ['scrolled'],
       cache: { mode: 'agent-concluded', reason: 'action-failed', replayedActions: 1, totalActions: 2 },
     },
     'replayed-action': {
       recorded: [scrollDown, tapSave],
       failure: 'pixels',
-      prefix: ['scroll down'],
+      prefix: ['scrolled'],
       cache: { mode: 'agent-concluded', reason: 'target-not-found', replayedActions: 1, totalActions: 2 },
     },
   } as const;

@@ -103,8 +103,8 @@ export interface ReplayHost {
   readonly actions: ExecutorActions;
   /** Runs a recorded project tool again, when the agent exposes project tools. */
   readonly callTool?: (call: ReplayToolCall) => Promise<ReplayToolResult>;
-  /** Records a project-tool call the replay ran and that returned plain JSON, with that output's digest, whether or not it matched the recording. */
-  readonly commitReplayedTool?: (call: CompletedToolCall, outputDigest: string) => void;
+  /** Records a project-tool call the replay ran and whose output has a digest, whether or not it matched the recording. */
+  readonly commitReplayedTool?: (call: CompletedToolCall) => void;
   readonly signal: AbortSignal;
   remainingMs(): number;
 }
@@ -127,8 +127,7 @@ export interface ReplayOutcome {
   /**
    * On a `gap` at a read-only project-tool call: the tool, and whether it
    * returned other output than recorded, threw, or cannot replay, since its
-   * recorded input or its output holds a secret or its output cannot be
-   * cached.
+   * output holds a secret or cannot be cached.
    */
   readonly toolStop?: { readonly tool: string; readonly kind: 'changed' | 'threw' | 'uncacheable' };
   /** The recorded action the replay stopped at, one-based, and what went wrong there when more than the reason says. */
@@ -379,7 +378,7 @@ export async function replayTrace(
       const outputDigest = toolOutputDigest(result.output, options.templates ?? []);
       if (outputDigest === undefined) return { ...stop('gap', undefined, 'tool output cannot be cached'), toolStop: { tool: action.tool, kind: 'uncacheable' } };
       // The call ran either way: it is recorded, and the executor is handed what it returned.
-      host.commitReplayedTool?.({ tool: action.tool, input: action.input, output: result.output }, outputDigest);
+      host.commitReplayedTool?.({ tool: action.tool, input: action.input, output: result.output });
       toolOutputs.set(position, result.output);
       // A changed output is this run's data, as a fresh code is: a gap.
       if (outputDigest !== action.outputDigest) return { ...stop('gap', action.summary, 'tool output changed'), toolStop: { tool: action.tool, kind: 'changed' } };

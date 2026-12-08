@@ -19,9 +19,9 @@
 
 import type { ToolExecutionOptions } from 'ai';
 import { isFileApp } from '../config/app.ts';
-import { holdsSecret, plainToolOutput } from '../cache/tool-call.ts';
+import { plainToolOutput } from '../cache/tool-call.ts';
 import { executorRedactors } from './redaction.ts';
-import { executeProjectTool, replayCheck, replayInputProblem, toolAppliesTo } from './tool.ts';
+import { executeProjectTool, replayCheck, toolAppliesTo } from './tool.ts';
 import type { StepTurn } from '../run/steps.ts';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -564,16 +564,11 @@ class ActDispatch {
   /**
    * Runs one recorded project-tool call again for a trace replay, under the
    * step's accounting: the tool as this call resolves it now, if it still
-   * replays, on a copy of the recorded input its schema accepts unchanged. A
+   * replays, on a copy of the recorded input when its schema accepts it. A
    * tool that no longer runs as recorded fails the replay there; a throw
    * reaches it.
    */
   private async replayTool(configured: Readonly<Record<string, AgentTool>>, call: ReplayToolCall): Promise<ReplayToolResult> {
-    // A value recorded in the clear that the run has since learned is a
-    // secret goes to no tool: the call is a gap, and `execute` never runs.
-    if (holdsSecret(call.name, this.runtime.redact) || holdsSecret(call.input, this.runtime.redact)) {
-      return { status: 'gap', why: 'the recorded call holds a secret' };
-    }
     // The same lookup the built-in agent's loop makes: a tool this call passed replaces a configured one of its name.
     const tools = { ...configured, ...this.spec.tools };
     const defined = Object.hasOwn(tools, call.name) ? tools[call.name] : undefined;
@@ -581,8 +576,7 @@ class ActDispatch {
     if (defined === undefined || check === undefined) {
       return { status: 'failed', why: `tool "${call.name}" is unavailable or changed` };
     }
-    const problem = await replayInputProblem(check, call.input);
-    if (problem !== undefined) return { status: 'failed', why: problem };
+    if (!(await check(call.input))) return { status: 'failed', why: 'recorded tool input no longer matches schema' };
     const options: ToolExecutionOptions<unknown> = {
       toolCallId: `replay-${randomUUID()}`,
       messages: [],

@@ -45,19 +45,8 @@ export type StagedTrace = {
   /** Index of the step in the attempt's step timeline. */
   readonly stepIndex: number;
 } & (
-  /**
-   * `written` gives, when the attempt settles, the recording as it may be
-   * written now that the run may know more secrets: cut short at one it
-   * learned after the actions ran, or undefined when none of it may be
-   * written. Without it, `trace` is written as it is.
-   */
-  | {
-      readonly kind: 'write';
-      readonly trace: ActionTrace;
-      readonly written?: () => ActionTrace | undefined;
-    }
-  /** `holdsSecret` says whether the stored entry, its provenance, or what a call the replay ran returned, holds a value the run learned is a secret since. */
-  | { readonly kind: 'keep'; readonly recordedFor: TraceProvenance; readonly holdsSecret?: () => boolean }
+  | { readonly kind: 'write'; readonly trace: ActionTrace }
+  | { readonly kind: 'keep'; readonly recordedFor: TraceProvenance }
   /** What the step decided itself when it concluded: it evicted its entry, or had nothing to record. */
   | { readonly kind: 'decided'; readonly outcome: 'evicted' | 'no-change' }
 );
@@ -119,8 +108,7 @@ export interface AgentCacheContext {
  * repair. `no-change`: the step passed but changed nothing a replay could
  * check, so there was nothing to record. `not-written`: confirmed, but the
  * store did not write it (the file store, for one, refuses a recording past
- * its size limit), or it held a value the run learned was a secret after
- * the step ended.
+ * its size limit).
  */
 export type CacheWrite = 'saved' | 'kept' | 'unconfirmed' | 'evicted' | 'no-change' | 'not-written';
 
@@ -246,16 +234,6 @@ export async function settleStagedTraces(
     const failure = at === undefined ? undefined : settlement.survived?.find((survived) => at >= survived.from && at <= survived.through);
     const confirmed = at !== undefined && failure === undefined && at < settlement.lastVerifiedStepIndex;
     try {
-      // The entry holds a value, or the digest of what a replayed call returned, that is now a known secret's: never keep it, confirmed or not.
-      if (entry.kind === 'keep' && entry.holdsSecret?.() === true) {
-        if (context.store.delete === undefined) {
-          tell(confirmed ? 'kept' : 'unconfirmed');
-          continue;
-        }
-        await context.store.delete(entry.keyHash);
-        tell('evicted');
-        continue;
-      }
       if (!confirmed) {
         // A kept entry existed for certain, so deleting it is an eviction; a
         // new recording's delete only clears what an earlier run may have left.
@@ -269,23 +247,11 @@ export async function settleStagedTraces(
         await completeProvenance(context.store, entry.keyHash, entry.recordedFor);
         continue;
       }
-      const trace = entry.written === undefined ? entry.trace : entry.written();
-      if (trace === undefined) {
-        // Nothing of this run may be written, so an entry an earlier run left is stale here too.
-        const { store } = context;
-        if (store.delete !== undefined && (await store.read(entry.keyHash)).status !== 'miss') {
-          await store.delete(entry.keyHash);
-          tell('evicted');
-        } else {
-          tell('not-written');
-        }
-        continue;
-      }
-      if (await holdsSameFlow(context.store, entry.keyHash, trace)) {
+      if (await holdsSameFlow(context.store, entry.keyHash, entry.trace)) {
         tell('kept');
         continue;
       }
-      const written = await context.store.write(entry.keyHash, trace);
+      const written = await context.store.write(entry.keyHash, entry.trace);
       tell(written === undefined ? 'not-written' : 'saved');
     } catch {
       // The cache is disposable; a failed flush is a slower next run only.

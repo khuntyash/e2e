@@ -4,7 +4,8 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
-import { createAgent, createProjectTools, defineTool, getToolContext } from '@e2e-dev/core/agent';
+import { createAgent, createProjectTools, defineTool, getToolContext, type CacheStore } from '@e2e-dev/core/agent';
+import { buildTraceEntry, type TraceEntry } from '@e2e-dev/core/lib/cache/trace';
 import { unique } from '@e2e-dev/core/lib/params';
 import type { AgentParams, ModelInstance } from '@e2e-dev/core/lib/types';
 import { jsonSchema } from 'ai';
@@ -529,6 +530,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
         readonly cache?: boolean;
         readonly maxSteps?: number;
         readonly params?: (round: number) => AgentParams;
+        readonly store?: CacheStore;
       }) => {
         const cacheDir = path.join(dir, 'cache');
         const results = [];
@@ -544,14 +546,14 @@ describe('e2e/core', { timeout: 60_000 }, () => {
             model: options.model,
             tools: options.tools(round),
             ...(options.maxSteps === undefined ? {} : { maxSteps: options.maxSteps }),
-            ...(options.cache === false ? {} : { cache: { dir: cacheDir, ...(strict ? { strict } : {}) } }),
+            ...(options.cache === false ? {} : { cache: { dir: cacheDir, ...(options.store === undefined ? {} : { store: options.store }), ...(strict ? { strict } : {}) } }),
           });
           const params = options.params?.(round);
           results.push(await agent.act(options.instruction, { ...(options.cache === false ? {} : { cacheKey: 'step' }), ...(params === undefined ? {} : { params }) }));
           await options.done(session);
           await session.close();
           await opened.close();
-          if (options.cache !== false) stored.push(readdirSync(cacheDir).filter((file) => file.endsWith('.json')).map((file) => readFileSync(path.join(cacheDir, file), 'utf8')).join('\n'));
+          if (options.cache !== false && options.store === undefined) stored.push(readdirSync(cacheDir).filter((file) => file.endsWith('.json')).map((file) => readFileSync(path.join(cacheDir, file), 'utf8')).join('\n'));
         }
         return { results, stored };
       };
@@ -565,7 +567,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
       const checkout = async (
         turns: readonly Turn[] | ((round: number) => readonly Turn[]),
         tools: (round: number) => Tools,
-        options: Pick<Parameters<typeof rounds>[0], 'secrets' | 'rounds' | 'strictFrom' | 'cache' | 'maxSteps' | 'params'> = {},
+        options: Pick<Parameters<typeof rounds>[0], 'secrets' | 'rounds' | 'strictFrom' | 'cache' | 'maxSteps' | 'params' | 'store'> = {},
       ) => {
         const prompts: string[] = [];
         let round = 1;
@@ -614,7 +616,8 @@ describe('e2e/core', { timeout: 60_000 }, () => {
             execute: async (_input, options) => {
               await getToolContext(options).observe();
               runs.push('check_ready');
-              return { ready: true };
+              // A `__proto__` key in data a tool parsed stays data.
+              return JSON.parse('{"__proto__":{"admin":true}}');
             },
           }, { mutates: false }),
           lookup_item: defineTool({
@@ -623,7 +626,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
               runs.push(`lookup_item ${JSON.stringify(input)}`);
               // The recording keeps the input the tool was called with, not what execute did to it.
               input.item = 'changed-by-execute';
-              return { stock: 3 };
+              return { stock: 3, description: 'x'.repeat(10_000) };
             },
           }, { mutates: false }),
         };
@@ -634,10 +637,11 @@ describe('e2e/core', { timeout: 60_000 }, () => {
         ]);
         const looked = 'lookup_item {"item":"book","tags":["new"]}';
         expect(runs).toEqual(['check_ready', looked, 'check_ready', looked]);
+        expect(Object.prototype).not.toHaveProperty('admin');
       });
 
-      it('replays a read-only tool call under cache.strict', async () => {
-        const checkReady = defineTool({ inputSchema: z.object({}), execute: async () => ({ ready: true }) }, { mutates: false });
+      it('replays a read-only tool call that returns nothing under cache.strict', async () => {
+        const checkReady = defineTool({ inputSchema: z.object({}), execute: async () => undefined }, { mutates: false });
         const { results } = await checkout(['add', { toolName: 'check_ready', input: {} }, 'pay'], () => ({ check_ready: checkReady }), { strictFrom: 2 });
         expect(results[1]).toMatchObject({ modelCalls: 0, cache: { mode: 'self-finalized', replayedActions: 4, totalActions: 4 } });
       });
@@ -691,6 +695,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
           if (round === 2) throw new Error('the inbox is down');
           return { code: 'code 1' };
         }, 'the read-only tool "read_code" threw when the replay ran it again'],
+        ['returns what no cache can store', (round: number) => (round === 2 ? { code: 1n } : { code: 'code 1' }), 'the read-only tool "read_code" no longer replays'],
       ])('fails the checkout under cache.strict with REPLAY_MISSING naming a read-only tool that %s', async (_label, read, message) => {
         let round = 0;
         const readCode = defineTool({ inputSchema: z.object({}), execute: async () => read(round) }, { mutates: false });
@@ -700,15 +705,18 @@ describe('e2e/core', { timeout: 60_000 }, () => {
         }, { strictFrom: 2 });
         await expect(run).rejects.toMatchObject({ code: 'REPLAY_MISSING', message: expect.stringContaining(message) });
         await expect(run).rejects.not.toThrow('params');
+        await expect(run).rejects.not.toThrow('the inbox is down');
       });
 
       const items = z.object({ items: z.array(z.string()) });
       it.each<[string, z.ZodType<unknown>, (input: unknown) => string, Turn]>([
         ['something no cache can store', z.object({ item: z.string() }).transform(({ item }) => ({ item, label: () => item.toUpperCase() })), (input) => (input as { label: () => string }).label(), lookupBook],
         ['an input with a property set to undefined', z.object({ item: z.string() }).transform(({ item }) => ({ item, note: undefined })), (input) => JSON.stringify(input), lookupBook],
+        // A schema that throws is a schema that rejects: the call still runs.
+        ['a value its own schema throws on', z.object({ item: z.string() }).transform(({ item }) => ({ item: new URL(item).hostname })), (input) => (input as { item: string }).item, { toolName: 'lookup_item', input: { item: 'https://e2e.com/book' } }],
+        ['an input with -0', z.object({ item: z.string() }).transform(({ item }) => ({ item, offset: -0 })), (input) => String(Object.is((input as { offset: number }).offset, -0)), lookupBook],
         // Stored, the array would lose the property, yet parse back to the same input.
         ['an array with a named property', items.transform((input) => ({ items: Object.assign([...input.items], { first: input.items[0] }) })), (input) => (input as { items: { first: string } }).items.first, { toolName: 'lookup_item', input: { items: ['book'] } }],
-        ['another input each time it parses it', z.object({ item: z.string() }).transform(({ item }) => ({ item: `${item}!` })), (input) => (input as { item: string }).item, lookupBook],
       ])('runs a tool whose schema turns its input into %s live on every checkout', async (_label, schema, read, turn) => {
         const seen: string[] = [];
         const tool = defineTool({ inputSchema: schema, execute: async (input: unknown) => {
@@ -722,12 +730,13 @@ describe('e2e/core', { timeout: 60_000 }, () => {
       });
 
       it.each([
-        ['name', 'lookupS3cretValue9', (secret: string): [Tools, Turn] => [{ [secret]: defineTool({ inputSchema: z.object({}), execute: async () => ({ ready: true }) }, { mutates: false }) }, { toolName: secret, input: {} }]],
         ['input', 'lookupS3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({ token: z.string() }), execute: async () => ({ ready: true }) }, { mutates: false }) }, { toolName: 'lookup', input: { token: secret } }]],
         ['output', 'lookupS3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ token: secret }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
         // JSON text escapes these, so only the raw value shows the secret.
         ['output, the secret holding a newline', 'lookup\nS3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ token: secret }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
         ['output, the secret holding a quote', 'lookup"S3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ token: secret }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
+        ['output, the secret holding a backslash', 'lookup\\S3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ token: secret }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
+        ['output, as a key', 'lookupS3cretValue9', (secret: string): [Tools, Turn] => [{ lookup: defineTool({ inputSchema: z.object({}), execute: async () => ({ [secret]: 'open' }) }, { mutates: false }) }, { toolName: 'lookup', input: {} }]],
       ])('never stores a tool call whose %s holds a configured secret, and hands off there', async (_label, secret, setup) => {
         const [tools, turn] = setup(secret);
         const { results, stored } = await checkout(['add', turn, 'pay'], () => tools, { secrets: () => ({ tok: secret }) });
@@ -736,24 +745,33 @@ describe('e2e/core', { timeout: 60_000 }, () => {
         expect(stored.join('\n')).not.toContain(JSON.stringify(secret).slice(1, -1));
       });
 
-      it('stops the replay at a recorded tool input the run has since learned is a secret, and never sends it to the tool', async () => {
-        const secret = 'acctS3cretValue551';
-        const callIds: string[] = [];
-        const lookupAccount = defineTool({
-          inputSchema: z.object({ account: z.string() }),
-          execute: async (_input, options) => {
-            callIds.push(options.toolCallId);
-            return { ready: true };
+      it.each([
+        ['throws', () => {
+          throw new Error('the inbox is down');
+        }],
+        ['returns what no cache can store', () => ({ code: 1n })],
+      ])('stops every later checkout at a read-only tool that %s on a cached run, never replaying the way the model went around it', async (_label, broken) => {
+        let round = 0;
+        const calls: number[] = [];
+        const readCode = defineTool({
+          inputSchema: z.object({}),
+          execute: async () => {
+            calls.push(round);
+            return round === 2 ? broken() : { code: '481920' };
           },
         }, { mutates: false });
-        const { results, stored } = await checkout(['add', { toolName: 'lookup_account', input: { account: secret } }, 'pay'], () => ({ lookup_account: lookupAccount }), {
-          secrets: (round) => (round === 2 ? { tok: secret } : undefined),
-        });
-        expect(stored[0]).toContain(secret);
-        expect(results[1]?.cache).toMatchObject({ reason: 'gap', replayedActions: 1, totalActions: 4 });
-        // The model's own call after the hand-off ran it; the replay did not.
-        expect(callIds.filter((id) => id.startsWith('replay-'))).toEqual([]);
-        expect(stored[1]).not.toContain(secret);
+        // On the second run the model pays without reading the code again.
+        const turns = (next: number): readonly Turn[] => (next === 2 ? ['add', 'pay'] : ['add', { toolName: 'read_code', input: {} }, 'pay']);
+        const { results } = await checkout(turns, (next) => {
+          round = next;
+          return { read_code: readCode };
+        }, { rounds: 3 });
+        expect(results.map((result) => result.cache)).toMatchObject([
+          { mode: 'missed' },
+          { mode: 'agent-concluded', reason: 'gap', replayedActions: 1 },
+          { mode: 'agent-concluded', reason: 'gap', replayedActions: 1, totalActions: 2 },
+        ]);
+        expect(calls).toEqual([1, 2, 3]);
       });
 
       it('hands a mutating tool to the model, which the replay never runs', async () => {
@@ -772,6 +790,116 @@ describe('e2e/core', { timeout: 60_000 }, () => {
         const checkReady = defineTool({ inputSchema: z.object({}), execute: async () => ({ ready: true }) }, { mutates: false });
         const { results } = await checkout(['add', { toolName: 'check_ready', input: {} }, 'pay'], () => ({ check_ready: checkReady }), { maxSteps: 3 });
         expect(results[1]).toMatchObject({ cache: { mode: 'missed', reason: 'truncated' } });
+      });
+
+      it('hands the checkout to the model at a read-only call whose input is too long to store', async () => {
+        const { results } = await checkout(['add', { toolName: 'lookup_item', input: { item: 'x'.repeat(5_000) } }, 'pay'], () => ({ lookup_item: lookup(() => ({ stock: 3 })) }));
+        expect(results[1]?.cache).toMatchObject({ reason: 'gap', replayedActions: 1, totalActions: 2 });
+      });
+
+      it.each<[string, () => unknown]>([
+        ['NaN', () => Number.NaN],
+        ['a Date', () => new Date('2026-01-02T00:00:00.000Z')],
+        ['a cycle', () => {
+          const cyclic: Record<string, unknown> = {};
+          cyclic['self'] = cyclic;
+          return cyclic;
+        }],
+      ])('records the checkout again when a custom store returns a tool input holding %s', async (_label, value) => {
+        const entries = new Map<string, TraceEntry>();
+        let corrupt = false;
+        const store: CacheStore = {
+          writable: true,
+          read: async (keyHash) => {
+            const entry = entries.get(keyHash);
+            if (entry === undefined) return { status: 'miss' };
+            const read = structuredClone(entry);
+            const call = read.payload.actions.find((action) => action.name === 'callTool');
+            if (corrupt && call !== undefined) Reflect.set(call, 'input', { item: value() });
+            return { status: 'hit', entry: read, bytes: 1 };
+          },
+          write: async (keyHash, payload) => {
+            entries.set(keyHash, buildTraceEntry(payload));
+            return { bytes: 1 };
+          },
+        };
+        const { results } = await checkout(['add', lookupBook, 'pay'], (round) => {
+          corrupt = round === 2;
+          return { lookup_item: lookup(() => ({ stock: 3 })) };
+        }, { store });
+        expect(results[1]).toMatchObject({ cache: { mode: 'missed', reason: 'invalid-entry' } });
+        expect(results[1]?.modelCalls).toBeGreaterThan(0);
+      });
+
+      it('checks out again with no model calls when a tool input has a key the screen also shows as a label', async () => {
+        const lookupCustomer = defineTool({ inputSchema: z.object({ email: z.string() }), execute: async () => ({ found: true }) }, { mutates: false });
+        const model = installFakeLoopModel((call) => {
+          const screen = [call.prompt, ...call.toolResults].join('\n');
+          if (call.toolResults.length === 0) return [{ toolName: 'lookup_customer', input: { email: 'ada@test' } }];
+          if (call.toolResults.length === 1) return [{ toolName: 'tap', input: { target: nodeIdFor(screen, /button "Save"/) } }];
+          return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'saved' } }];
+        });
+        const scene = (): ScriptedNode[] => {
+          const status: ScriptedNode = { id: 'status', role: 'status', name: 'Status', text: 'Waiting' };
+          return [
+            { id: 'email-label', role: 'paragraph', name: '', text: 'email' },
+            { id: 'save', role: 'button', name: 'Save', on: () => { status.text = 'Saved'; } },
+            status,
+          ];
+        };
+        const { results } = await rounds({ engine: createFakeEngine({ scene }).engine, model, tools: () => ({ lookup_customer: lookupCustomer }), instruction: 'look up ada@test and save', done: saved });
+        expect(results[1]).toMatchObject({ modelCalls: 0, cache: { mode: 'self-finalized', replayedActions: 2, totalActions: 2 } });
+      });
+
+      it('never shows the model a secret a tool returned as a number', async () => {
+        const read: string[] = [];
+        const readPin = defineTool({
+          inputSchema: z.object({}),
+          execute: async () => ({ pin: 482910 }),
+        }, { mutates: false });
+        const model = installFakeLoopModel((call) => {
+          if (call.toolResults.length === 0) return [{ toolName: 'read_pin', input: {} }];
+          read.push(...call.toolResults);
+          return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read' } }];
+        });
+        await rounds({
+          engine: createFakeEngine({ scene: shop }).engine,
+          model,
+          tools: () => ({ read_pin: readPin }),
+          instruction: 'read the PIN',
+          done: async () => undefined,
+          rounds: 1,
+          cache: false,
+          secrets: () => ({ pin: '482910' }),
+        });
+        expect(read.join('\n')).toContain('<secret:pin>');
+        expect(read.join('\n')).not.toContain('482910');
+      });
+
+      it('drops the entry when the step fails after a read-only tool threw on the cached run', async () => {
+        let inboxDown = false;
+        const readCode = defineTool({
+          inputSchema: z.object({}),
+          execute: async () => {
+            if (inboxDown) throw new Error('the inbox is down');
+            return { code: '481920' };
+          },
+        }, { mutates: false });
+        const cacheDir = path.join(dir, 'cache');
+        const entries = () => readdirSync(cacheDir).filter((file) => file.endsWith('.json'));
+        await checkout(['add', { toolName: 'read_code', input: {} }, 'pay'], () => ({ read_code: readCode }), { rounds: 1 });
+        expect(entries()).toHaveLength(1);
+
+        inboxDown = true;
+        const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'failed', summary: 'no code arrived' } }]);
+        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
+        const session = await opened.newSession();
+        await session.app.open('/');
+        const failed = createAgent(session, { model, tools: { read_code: readCode }, cache: { dir: cacheDir } }).act('check out', { cacheKey: 'step' });
+        await expect(failed).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no code arrived') });
+        await session.close();
+        await opened.close();
+        expect(entries()).toEqual([]);
       });
 
       /** Round 2's tools when the recorded tool no longer runs as recorded; the model calls `find_item` once it is renamed. */
@@ -816,6 +944,23 @@ describe('e2e/core', { timeout: 60_000 }, () => {
         expect(seen).toEqual(['acct-111', 'acct-222']);
       });
 
+      it('runs a tool live on every run when a number in its input spells the unique() value of the run', async () => {
+        const ids = (round: number) => String(round).repeat(8);
+        const seen: number[] = [];
+        const lookupOrder = defineTool({
+          inputSchema: z.object({ id: z.number() }),
+          execute: async ({ id }) => {
+            seen.push(id);
+            return { found: true };
+          },
+        }, { mutates: false });
+        const { results } = await checkout((round) => [{ toolName: 'lookup_order', input: { id: Number(ids(round)) } }, 'add', 'pay'], () => ({ lookup_order: lookupOrder }), {
+          params: (round) => ({ id: unique(ids(round)) }),
+        });
+        expect(results[1]?.cache).toMatchObject({ mode: 'missed', reason: 'gap', totalActions: 1 });
+        expect(seen).toEqual([11_111_111, 22_222_222]);
+      });
+
       it('hands every later run to the custom executor at a call it makes through createProjectTools', async () => {
         const lookupItem = lookup(() => ({ stock: 3 }));
         const brain = scripted();
@@ -842,11 +987,12 @@ describe('e2e/core', { timeout: 60_000 }, () => {
         expect(brain.calls).toBe(2);
       });
 
+      // The gap of a call that ran beside an action sits where the call ended, so the replay runs that action first.
       it.each([
-        ['ran beside an action of the same turn', ['tap', 'lookup_item'], 'slow'],
-        ['ran beside another read-only call of the same turn', ['lookup_item', 'check_stock'], 'slow'],
-        ['threw', ['lookup_item'], 'throwing'],
-      ] as const)('hands the next run to the model at a read-only call that %s', async (_label, batch, kind) => {
+        ['ran beside an action of the same turn', ['tap', 'lookup_item'], 'slow', { replayedActions: 1, totalActions: 2 }],
+        ['ran beside another read-only call of the same turn', ['lookup_item', 'check_stock'], 'slow', { replayedActions: 0, totalActions: 1 }],
+        ['threw', ['lookup_item'], 'throwing', { replayedActions: 0, totalActions: 1 }],
+      ] as const)('hands the next run to the model at a read-only call that %s', async (_label, batch, kind, counts) => {
         const tool = defineTool({
           inputSchema: z.object({ item: z.string() }),
           execute: async () => {
@@ -876,7 +1022,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
           instruction: 'buy the book',
           done: (session) => session.screen.getByRole('status', 'Paid').waitFor(),
         });
-        expect(results[1]?.cache).toMatchObject({ reason: 'gap' });
+        expect(results[1]?.cache).toMatchObject({ reason: 'gap', ...counts });
         expect(results[1]?.modelCalls).toBeGreaterThan(0);
       });
 

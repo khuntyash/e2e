@@ -247,20 +247,19 @@ from `e2e/agent` is the built-in agent's `complete_step`. Give the model its
 replays without calling `runStep`. `'off'` never replays or records. Use it
 when the executor's own history or memory is the source of truth.
 
-When a replay stops partway, the runner calls `runStep` with
-`ctx.replayedPrefix`: the replayed actions and why replay stopped. Continue
-from the current screen without repeating them. Only the built-in agent replays
-read-only project tools, so `replayedActions` for a custom executor never
-includes tool outputs.
+When a replay stops partway, e2e calls `runStep` with `ctx.replayedPrefix`,
+listing the replayed actions and why replay stopped. Continue from the current
+screen without repeating them. Only the built-in agent replays read-only
+project tools, so custom executors can't opt tools into replay and
+`ctx.replayedPrefix.replayedActions` never includes tool outputs.
 
-The cache records what a step does through `ctx.actions`. From `e2e` 0.27.0,
-every `runTool` call and every tool an executor runs in its own tool loop
-(read-only or not, including one named like a built-in tool such as `read` or
-`locate`) ends the recording as a gap at its first call, and executors can't
-mark a tool as safe. Earlier releases left a gap only for `mutates: true` calls
-and replayed steps with loop tools whole. Entries are keyed by the configured
-agent and its context, not the executor, so changing an agent's executor keeps
-its entries.
+The cache records actions through `ctx.actions`, including tools from
+`createGrammarTools`. From `e2e` 0.27.0, every `runTool` call and every other
+tool you add to `createToolLoopExecutor` ends the recording as a gap at the
+first call, regardless of `mutates` or the tool's name. Earlier releases left a
+gap only for `mutates: true` calls and replayed steps with custom loop tools
+whole. Entries are keyed by the configured agent and its context, not the
+executor, so changing an agent's executor keeps its entries.
 
 ## Driving the page yourself
 

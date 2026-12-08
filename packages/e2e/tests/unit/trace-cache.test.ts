@@ -186,7 +186,7 @@ describe('trace-1 callTool entry', () => {
   it.each([
     ['no output digest', { outputDigest: undefined }],
     ['an input past the size cap', { input: { body: 'x'.repeat(17_000) } }],
-  ])('rejects a call with %s', (_label, change) => {
+  ])('reads a stored tool call with %s as an invalid entry', (_label, change) => {
     const raw = roundTrip(trace({ actions: [call, tap] })) as { payload: { actions: Record<string, unknown>[] } };
     Object.assign(raw.payload.actions[0] ?? {}, change);
     expect(readTraceEntry(raw)).toBeUndefined();

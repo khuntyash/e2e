@@ -96,8 +96,8 @@ describe('instrumentPhase', () => {
   });
 });
 
-describe('a failed phase\'s detail', () => {
-  it('keeps no line of a secret split over lines in the message it failed with', async () => {
+describe('a step\'s failed tool call', () => {
+  it('shows no line of a secret split over lines in the message the tool failed with', async () => {
     const ledger = new SecretLedger();
     ledger.register('tok', 'half-one-77\nhalf-two-77');
     const steps = new StepRecorder('attempt');

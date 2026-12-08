@@ -5,7 +5,6 @@ import type { StepExecutorContext } from './executor.ts';
 import type { AgentTool, JsonValue } from '../types.ts';
 import { TestError } from '../internal/errors.ts';
 import { AgentError } from './error.ts';
-import { sameToolInput } from '../cache/tool-call.ts';
 import { isStandardSchema } from '../internal/standard-schema.ts';
 
 /** Cross-realm identity marker for defined tools. */
@@ -105,22 +104,35 @@ export function withToolContext(options: ToolExecutionOptions<unknown>, context:
   return Object.assign({}, options, { [TOOL_CONTEXT]: context });
 }
 
-/** What checks an input against a tool's `inputSchema`: a Standard Schema, or an AI SDK schema with a `validate` function. */
-export type InputCheck = (input: unknown) => Promise<{ readonly ok: true; readonly value: unknown } | { readonly ok: false }>;
+/**
+ * Whether a tool's `inputSchema` accepts a stored input: a Standard Schema,
+ * or an AI SDK schema with a `validate` function. Replay hands `execute` the
+ * input as stored, never what the schema parses it to, so a transform runs
+ * once only.
+ */
+export type InputCheck = (input: JsonValue) => Promise<boolean>;
 
 function inputCheck(schema: unknown): InputCheck | undefined {
+  let accepts: (input: unknown) => Promise<boolean>;
   if (isStandardSchema(schema)) {
-    return async (input) => {
-      const result = await schema['~standard'].validate(input);
-      return result.issues === undefined ? { ok: true, value: result.value } : { ok: false };
+    accepts = async (input) => (await schema['~standard'].validate(input)).issues === undefined;
+  } else {
+    const validate: unknown = typeof schema === 'object' && schema !== null ? Reflect.get(schema, 'validate') : undefined;
+    if (typeof validate !== 'function') return undefined;
+    accepts = async (input) => {
+      const result: unknown = await Reflect.apply(validate, schema, [input]);
+      return typeof result === 'object' && result !== null && Reflect.get(result, 'success') === true;
     };
   }
-  const validate: unknown = typeof schema === 'object' && schema !== null ? Reflect.get(schema, 'validate') : undefined;
-  if (typeof validate !== 'function') return undefined;
   return async (input) => {
-    const result: unknown = await Reflect.apply(validate, schema, [input]);
-    const success = typeof result === 'object' && result !== null && Reflect.get(result, 'success') === true;
-    return success ? { ok: true, value: Reflect.get(result, 'value') } : { ok: false };
+    // The validator gets a copy, so the input stays as stored. A transform
+    // such as `new URL(s).hostname` can throw on the input it already
+    // transformed: that input does not replay.
+    try {
+      return await accepts(structuredClone(input));
+    } catch {
+      return false;
+    }
   };
 }
 
@@ -136,26 +148,6 @@ export function replayCheck(defined: AgentTool): InputCheck | undefined {
   const tool = defined.tool as Tool;
   const replays = !defined.annotations.mutates && (tool.needsApproval === undefined || tool.needsApproval === false) && tool.toModelOutput === undefined;
   return replays ? inputCheck(tool.inputSchema) : undefined;
-}
-
-/**
- * Why `input` cannot replay through the tool's `inputSchema`, or undefined
- * when the schema accepts a copy of it unchanged. The recorded input is what
- * the schema already produced, so a schema that transforms it would hand
- * `execute` a value the recording never used.
- */
-export async function replayInputProblem(check: InputCheck, input: JsonValue): Promise<string | undefined> {
-  let result: Awaited<ReturnType<InputCheck>>;
-  // The validator gets a copy, so the input stays as stored. One it throws
-  // on is no input a replay could feed back: the call is a gap, never a
-  // failed tool.
-  try {
-    result = await check(structuredClone(input));
-  } catch {
-    return 'tool input cannot be checked again';
-  }
-  if (!result.ok) return 'recorded tool input no longer matches schema';
-  return sameToolInput(result.value, input) ? undefined : 'tool inputSchema transforms its input';
 }
 
 /**

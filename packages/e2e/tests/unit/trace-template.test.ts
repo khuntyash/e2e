@@ -206,20 +206,7 @@ describe('templateText and expandText', () => {
 describe('templateTrace and expandTrace', () => {
   const name = (value: string): ParamTemplate[] => [{ pointer: '/name', value }];
 
-  it('templates tool input keys and values, so a call made with unique() data runs with each run\'s value', () => {
-    const lookup = (account: string): ActionTrace => ({
-      actions: [{ name: 'callTool', summary: 'tool lookup', tool: 'lookup', input: { [account]: true, note: `for ${account}` }, outputDigest: 'a'.repeat(64) }],
-      executor: { name: 'test' },
-      summary: 'looked up',
-      startPath: '/',
-    });
-    const account = (value: string): ParamTemplate[] => [{ pointer: '/account', value }];
-    const recorded = templateTrace(lookup('acct-111'), account('acct-111'))!;
-    expect(recorded.actions[0]).toMatchObject({ input: { '{{param:/account}}': true, note: 'for {{param:/account}}' } });
-    expect(expandTrace(recorded, account('acct-222'))).toEqual(lookup('acct-222'));
-  });
-
-  it('declines a tool input whose keys template to one', () => {
+  it('never replays a tool input whose keys would collide once a unique() value fills them', () => {
     const recorded: ActionTrace = {
       actions: [{ name: 'callTool', summary: 'tool lookup', tool: 'lookup', input: { 'acct-111': true, '{{param:/account}}': false }, outputDigest: 'a'.repeat(64) }],
       executor: { name: 'test' },

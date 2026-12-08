@@ -19,11 +19,11 @@ import { grammarTools } from './primitives.ts';
 import { ScreenPresenter } from './screen-update.ts';
 import { compactScreenHistory, compactScreenshotHistory } from './transcript-compaction.ts';
 import { createToolLoopExecutor, type ToolLoopHelpers } from './tool-loop.ts';
-import { executeProjectTool, replayCheck, replayInputProblem, toolAppliesTo } from './tool.ts';
+import { executeProjectTool, replayCheck, toolAppliesTo } from './tool.ts';
 import { runProjectTool } from './step-execution.ts';
 import { RECORDED_BY_HARNESS } from './action-names.ts';
 import { boundToolResult } from './tool-output.ts';
-import type { AgentTool, JsonValue } from '../types.ts';
+import type { AgentTool } from '../types.ts';
 
 /**
  * The built-in agent's rules for its action tools (`createGrammarTools`): how
@@ -256,17 +256,9 @@ export function createProjectTools(
       ...tool,
       execute: async (input: unknown, executionOptions: ToolExecutionOptions<unknown>) => {
         const run = async () => executeProjectTool(defined, input, executionOptions, context);
-        let recorded: JsonValue | undefined;
         // Checked before the call, so a call no replay could run is recorded as a gap, never as a call that fails every replay.
-        const replay = check === undefined ? undefined : {
-          input,
-          replayable: async (stored: JsonValue) => (await replayInputProblem(check, stored)) === undefined,
-          returned: (output: JsonValue) => {
-            recorded = output;
-          },
-        };
-        const returned: unknown = await runProjectTool(context.budgets, { name, mutates, ...(replay === undefined ? {} : { replay }) }, run);
-        const result = recorded ?? returned;
+        const replay = check === undefined ? undefined : { input, replayable: check };
+        const result = await runProjectTool(context.budgets, { name, mutates, ...(replay === undefined ? {} : { replay }) }, run);
         // Redact before cutting text so the cut cannot retain a secret prefix,
         // numbers included. A tool with its own `toModelOutput` decides what
         // the model reads of a structured result, so its numbers stay as they

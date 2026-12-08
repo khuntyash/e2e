@@ -21,7 +21,6 @@ import type { RedactedNode } from '../agent/observation.ts';
 import type { ViewportPoint } from '../engine/surface.ts';
 import type { JsonValue } from '../types.ts';
 import { isRelocatableDescriptor } from './relocate.ts';
-import { holdsSecret } from './tool-call.ts';
 import {
   DESCRIPTOR_FIELDS,
   MAX_TRACE_ACTIONS,
@@ -31,7 +30,6 @@ import {
   MAX_TRACE_SUMMARY_CHARS,
   isNodeAction,
   type ActionTrace,
-  type CallToolAction,
   type DerivedReason,
   type RecordedAction,
   type RecordedModel,
@@ -48,14 +46,6 @@ import { bound, boundIsAmbiguous } from '../internal/text.ts';
 
 /** The summary a run-time value gap records; the prose a project-tool gap would carry for a tool of that name. */
 const DERIVED_GAP_SUMMARY = 'tool type (run-time value)';
-
-/**
- * The summary of the gap a recording is cut at for a secret learned after
- * the action ran. Fixed text: the action's own prose quotes a value cut to
- * 40 characters, and a secret longer than that leaves a part no whole-value
- * redaction finds.
- */
-const LATE_SECRET_GAP_SUMMARY = 'action with a value later learned to be a secret';
 
 export interface TraceRecorderOptions {
   /** The run's secret redactor; applied to every recorded string. */
@@ -76,13 +66,7 @@ export type CompletedToolCall = {
 
 export class TraceRecorder {
   private readonly actions: RecordedAction[] = [];
-  /** What each recorded `callTool` returned this run, never stored. */
-  private readonly outputs = new Map<CallToolAction, JsonValue>();
   private truncated = false;
-  /** Whether a project tool was called, recorded or not: a call after a gap is not kept, and a verdict may quote it all the same. */
-  private calledTool = false;
-  /** The texts the last `finalize` cut to their bounds, as given: read whole for a secret learned after it. */
-  private finalizedFrom: readonly unknown[] = [];
   private readonly redact: (text: string) => string;
   private readonly redactCut: (text: string) => string;
   private readonly maxActions: number;
@@ -130,7 +114,6 @@ export class TraceRecorder {
    * and a replay that silently dropped it would prove nothing.
    */
   recordGap(toolName: string, derived?: DerivedReason): void {
-    this.calledTool = true;
     this.push({ name: 'tool', summary: toolSummary(toolName, this.redact), ...(derived === undefined ? {} : { derived }) });
     this.lastActionAt = Date.now();
   }
@@ -140,59 +123,14 @@ export class TraceRecorder {
    * `callTool` when `completed` is given and its output has a digest
    * (`toolOutputDigest`), else a gap.
    */
-  recordToolCall(toolName: string, completed?: CompletedToolCall, derived?: DerivedReason, startedAt = this.actions.length): void {
-    this.calledTool = true;
-    // An action that ran beside the call landed after its start, and the call is a gap then:
-    // it goes where it started, so replay hands over before what ran beside it.
-    this.actions.splice(startedAt);
+  recordToolCall(toolName: string, completed?: CompletedToolCall, derived?: DerivedReason): void {
     const outputDigest = completed === undefined ? undefined : toolOutputDigest(completed.output, this.templates);
     if (completed === undefined || outputDigest === undefined) {
       this.recordGap(toolName, derived);
       return;
     }
-    this.pushCall(callToolAction(toolSummary(toolName, this.redact), completed, outputDigest), completed.output);
+    this.push({ name: 'callTool', summary: toolSummary(toolName, this.redact), tool: completed.tool, input: completed.input, outputDigest });
     this.lastActionAt = Date.now();
-  }
-
-  /** Records a call a replay ran, with what it returned this run and that output's digest. */
-  recordReplayedCall(completed: CompletedToolCall, outputDigest: string): void {
-    this.calledTool = true;
-    this.pushCall(callToolAction(toolSummary(completed.tool, this.redact), completed, outputDigest), completed.output);
-    this.lastActionAt = Date.now();
-  }
-
-  private pushCall(call: CallToolAction, output: JsonValue): void {
-    this.push(call);
-    if (this.actions.includes(call)) this.outputs.set(call, output);
-  }
-
-  /**
-   * `trace`, one `finalize` made of this recording, as it may be written
-   * once the ledger knows secrets it did not when the actions ran. The
-   * recording is cut at the first action whose own fields, or whose call's
-   * output, hold one, with a gap there: replay hands over before it, and
-   * what follows is never reached. Undefined when a part no cut removes
-   * holds one: the summary, provenance, paths, or anchors. Its
-   * actions sit at the indexes they were recorded at.
-   */
-  withoutLateSecrets(trace: ActionTrace): ActionTrace | undefined {
-    const { actions } = trace;
-    // A field `bound` cut ends in an ellipsis, and may end in the head of a value.
-    const late = (text: string): string => (text.endsWith('…') ? `${this.redactCut(text.slice(0, -1))}…` : this.redact(text));
-    if (holdsSecret(traceData(trace), late) || holdsSecret(this.finalizedFrom, this.redact)) return undefined;
-    const cut = actions.findIndex((action, index) => {
-      const recorded = this.actions[index];
-      const output = recorded?.name === 'callTool' ? this.outputs.get(recorded) : undefined;
-      // The recorded action too: a template slot replaced a typed value, but not the cut quote of it in the summary.
-      return actionHoldsSecret(action, late) || (recorded !== undefined && actionHoldsSecret(recorded, late)) || holdsSecret(output, this.redact);
-    });
-    if (cut === -1) return trace;
-    return { ...trace, actions: [...actions.slice(0, cut), { name: 'tool', summary: LATE_SECRET_GAP_SUMMARY }] };
-  }
-
-  /** Whether what a recorded call returned holds a value the ledger now knows as a secret. */
-  returnedSecret(): boolean {
-    return [...this.outputs.values()].some((output) => holdsSecret(output, this.redact));
   }
 
   /**
@@ -249,10 +187,9 @@ export class TraceRecorder {
     const recordedBy = source === undefined ? undefined : readRecordedModel({ provider: this.redact(source.provider), model: this.redact(source.model) }, MAX_TRACE_DESCRIPTOR_CHARS);
     // A verdict can quote what a project tool returned, which may differ on
     // the run that replays it: that replay reports the generic one instead.
-    const { calledTool } = this;
+    // A trace with a gap never replays whole, so it never reports its summary.
+    const calledTool = this.actions.some((action) => action.name === 'callTool');
     const summary = bound(this.redact(calledTool ? '' : conclusion.summary), MAX_TRACE_SUMMARY_CHARS);
-    const { testId, targetId, agent } = conclusion.recordedFor;
-    this.finalizedFrom = [calledTool ? undefined : conclusion.summary, testId, targetId, agent, source?.provider, source?.model];
     // Locations are replay preconditions, so they follow the input rule: a
     // path the redactor alters carried a secret (a token in a query string),
     // and one too long to keep whole cannot be compared, so either marks the
@@ -433,97 +370,9 @@ export class TraceRecorder {
   }
 }
 
-/** A quoted part of a summary, as `describeAction` quotes a value or a label, its text still escaped. */
-const QUOTED = /"((?:[^"\\]|\\.)*)"/g;
-
-/**
- * Whether a recorded action holds a value the ledger knows as a secret,
- * read in the parts that can carry app or user data (`actionData`).
- */
-export function actionHoldsSecret(action: RecordedAction, redact: (text: string) => string): boolean {
-  return holdsSecret(actionData(action), redact);
-}
-
-/**
- * Whether a trace holds a value the ledger knows as a secret, read in the
- * parts that can carry app or user data (`traceData`, `actionData`).
- */
-export function traceHoldsSecret(trace: ActionTrace, redact: (text: string) => string): boolean {
-  return holdsSecret(traceData(trace), redact) || trace.actions.some((action) => actionHoldsSecret(action, redact));
-}
-
-/**
- * The parts of a recorded action that can carry app or user data: typed,
- * pressed, and selected values, URLs, paths, the text a scroll looked for,
- * the targets' descriptors, a tool's name and input, and the quoted parts
- * of the summary. The redactor matches a value anywhere in a text, so the
- * format's own words are left out (verb names, keys, a role, an input
- * purpose, the summary's prose, a gap's fixed text) and so is a secret
- * fill's handle, a name from the config: a secret spelled like one of them
- * would be found in every action. The summary's quotes cut a value at 40
- * characters, so its fields are read whole too.
- */
-function actionData(action: RecordedAction): unknown[] {
-  if (action.name === 'tool') {
-    return action.summary === DERIVED_GAP_SUMMARY || action.summary === LATE_SECRET_GAP_SUMMARY ? [] : [action.summary.replace(/^tool /, '')];
-  }
-  // A call's summary is `tool <name>`, its name.
-  if (action.name === 'callTool') return [action.tool, action.input];
-  // Read as the value it quotes: an escaped quote or backslash is no part of it.
-  const quoted = [...action.summary.matchAll(QUOTED)].map(([match]) => {
-    const text: unknown = JSON.parse(match);
-    return text;
-  });
-  // A secret fill's summary quotes its handle first.
-  const shown = action.name === 'typeSecret' ? quoted.slice(1) : quoted;
-  const targets = [
-    'target' in action ? action.target : undefined,
-    'destination' in action ? action.destination : undefined,
-    'within' in action ? action.within?.target : undefined,
-    'from' in action ? action.from.within?.target : undefined,
-    'to' in action ? action.to.within?.target : undefined,
-  ];
-  return [
-    ...shown,
-    'value' in action ? action.value : undefined,
-    'key' in action ? action.key : undefined,
-    'url' in action ? action.url : undefined,
-    'text' in action ? action.text : undefined,
-    ...('paths' in action ? action.paths : []),
-    ...targets.flatMap(descriptorData),
-  ];
-}
-
-/** The parts of a trace beside its actions that can carry app or user data; see `actionData`. */
-function traceData(trace: ActionTrace): unknown[] {
-  const { recordedFor } = trace;
-  return [
-    trace.summary,
-    trace.startPath,
-    trace.endPath,
-    recordedFor?.testId,
-    recordedFor?.targetId,
-    recordedFor?.agent,
-    trace.recordedBy?.provider,
-    trace.recordedBy?.model,
-    ...[...(trace.endAnchors ?? []), ...(trace.goneAnchors ?? [])].flatMap(descriptorData),
-  ];
-}
-
-/** The fields of a descriptor that can carry app data; a role and an input purpose are the format's words. */
-function descriptorData(descriptor: TraceTargetDescriptor | undefined): unknown[] {
-  if (descriptor === undefined) return [];
-  return [descriptor.name, descriptor.text, descriptor.testId, descriptor.placeholder, descriptor.selector, descriptor.within, descriptor.value];
-}
-
 /** The prose a project-tool entry carries, gap or call. */
 function toolSummary(toolName: string, redact: (text: string) => string): string {
   return bound(`tool ${redact(toolName)}`, MAX_TRACE_SUMMARY_CHARS);
-}
-
-/** A replayable call, with the digest of what it returned (`toolOutputDigest`). */
-function callToolAction(summary: string, completed: CompletedToolCall, outputDigest: string): CallToolAction {
-  return { name: 'callTool', summary, tool: completed.tool, input: completed.input, outputDigest };
 }
 
 /**
